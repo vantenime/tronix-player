@@ -16,10 +16,10 @@ jobs:
         working-directory: app/src/main/assets
         run: |
           base=https://raw.githubusercontent.com/google/fonts/main/ofl
-          curl -fsSL -o michroma.ttf $base/michroma/Michroma-Regular.ttf
-          curl -fsSL -o chakra.ttf $base/chakrapetch/ChakraPetch-Regular.ttf
-          curl -fsSL -o chakrabold.ttf $base/chakrapetch/ChakraPetch-SemiBold.ttf
-          curl -fsSL -o mono.ttf $base/sharetechmono/ShareTechMono-Regular.ttf
+          curl -fsSL --retry 6 --retry-all-errors -o michroma.ttf $base/michroma/Michroma-Regular.ttf
+          curl -fsSL --retry 6 --retry-all-errors -o chakra.ttf $base/chakrapetch/ChakraPetch-Regular.ttf
+          curl -fsSL --retry 6 --retry-all-errors -o chakrabold.ttf $base/chakrapetch/ChakraPetch-SemiBold.ttf
+          curl -fsSL --retry 6 --retry-all-errors -o mono.ttf $base/sharetechmono/ShareTechMono-Regular.ttf
       - name: Draw store graphics
         run: |
           pip install pillow
