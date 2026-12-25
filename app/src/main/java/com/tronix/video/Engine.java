@@ -1,5 +1,6 @@
 package com.tronix.video;
 
+import android.content.ContentResolver;
 import android.content.Context;
 import android.content.SharedPreferences;
 import android.media.AudioManager;
@@ -25,10 +26,22 @@ import androidx.media3.exoplayer.ExoPlayer;
 import org.json.JSONArray;
 import org.json.JSONObject;
 
+import java.io.ByteArrayOutputStream;
+import java.io.File;
+import java.io.FileOutputStream;
+import java.io.InputStream;
+import java.nio.ByteBuffer;
+import java.nio.charset.CharacterCodingException;
+import java.nio.charset.Charset;
+import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /** The single video player, shared by the screen and the background service. */
 final class Engine {
@@ -52,6 +65,23 @@ final class Engine {
         }
     }
 
+    /** A subtitle file the viewer loaded, kept as text so its timing can be shifted. */
+    private static final class Sub {
+        final String name, text;
+
+        Sub(String name, String text) {
+            this.name = name;
+            this.text = text;
+        }
+    }
+
+    private final Map<String, List<Sub>> subtitles = new HashMap<>();
+    private final Map<String, Integer> delays = new HashMap<>();
+    private final List<Video> original = new ArrayList<>();
+    private final Context context;
+    private boolean shuffle, reloading;
+    private int queueVersion, files;
+
     final ExoPlayer player;
     final SharedPreferences progress;
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -64,6 +94,7 @@ final class Engine {
     String error = "";
 
     private Engine(Context context) {
+        this.context = context;
         progress = context.getSharedPreferences("progress", Context.MODE_PRIVATE);
         DefaultRenderersFactory renderers = new DefaultRenderersFactory(context).setEnableDecoderFallback(true);
         player = new ExoPlayer.Builder(context, renderers)
@@ -88,7 +119,7 @@ final class Engine {
                 b = -1;
                 error = "";
                 lastId = item == null ? null : item.mediaId;
-                if (item == null) return;
+                if (item == null || reloading) return;
                 long at = resume ? progress.getLong("pos_" + item.mediaId, 0) : 0;
                 if (at > 0 && reason != Player.MEDIA_ITEM_TRANSITION_REASON_REPEAT) player.seekTo(at);
                 progress.edit().putLong("last_" + item.mediaId, System.currentTimeMillis()).apply();
@@ -133,10 +164,23 @@ final class Engine {
         });
     }
 
-    private MediaItem item(Video v, MediaItem.SubtitleConfiguration subtitle) {
+    private MediaItem item(Video v) {
         MediaItem.Builder builder = new MediaItem.Builder().setMediaId(v.id).setUri(v.uri)
                 .setMediaMetadata(new MediaMetadata.Builder().setTitle(v.secret ? "Private video" : v.title).build());
-        if (subtitle != null) builder.setSubtitleConfigurations(Collections.singletonList(subtitle));
+        List<Sub> loaded = subtitles.get(v.id);
+        if (loaded != null) {
+            Integer delay = delays.get(v.id);
+            List<MediaItem.SubtitleConfiguration> out = new ArrayList<>();
+            for (int i = 0; i < loaded.size(); i++) {
+                Sub sub = loaded.get(i);
+                Uri file = write(sub, delay == null ? 0 : delay);
+                if (file == null) continue;
+                out.add(new MediaItem.SubtitleConfiguration.Builder(file).setMimeType(mime(sub.name))
+                        .setLabel(sub.name)
+                        .setSelectionFlags(i == loaded.size() - 1 ? C.SELECTION_FLAG_DEFAULT : 0).build());
+            }
+            builder.setSubtitleConfigurations(out);
+        }
         return builder.build();
     }
 
@@ -144,9 +188,11 @@ final class Engine {
         save();
         list.clear();
         list.addAll(videos);
+        original.clear();
+        original.addAll(videos);
         error = "";
         List<MediaItem> items = new ArrayList<>();
-        for (Video v : list) items.add(item(v, null));
+        for (Video v : list) items.add(item(v));
         String id = list.get(start).id;
         long at = resume ? progress.getLong("pos_" + id, 0) : 0;
         player.setTrackSelectionParameters(player.getTrackSelectionParameters().buildUpon().clearOverrides()
@@ -154,8 +200,75 @@ final class Engine {
         player.setMediaItems(items, start, at);
         lastId = id;
         progress.edit().putLong("last_" + id, System.currentTimeMillis()).apply();
+        if (shuffle) {
+            List<Video> mixed = new ArrayList<>(videos);
+            Video first = mixed.remove(start);
+            Collections.shuffle(mixed);
+            mixed.add(0, first);
+            reorder(mixed);
+        }
+        queueVersion++;
         player.prepare();
         player.play();
+    }
+
+    /* ---------- queue ---------- */
+
+    /** Moving items does not interrupt the video that is playing. */
+    private void reorder(List<Video> target) {
+        for (int i = 0; i < target.size(); i++) {
+            int from = list.indexOf(target.get(i));
+            if (from > i) move(from, i);
+        }
+    }
+
+    void move(int from, int to) {
+        if (from < 0 || to < 0 || from >= list.size() || to >= list.size() || from == to) return;
+        list.add(to, list.remove(from));
+        player.moveMediaItem(from, to);
+        queueVersion++;
+    }
+
+    void remove(int i) {
+        if (i < 0 || i >= list.size() || i == player.getCurrentMediaItemIndex()) return;
+        original.remove(list.remove(i));
+        player.removeMediaItem(i);
+        queueVersion++;
+    }
+
+    void jump(int i) {
+        if (i < 0 || i >= list.size()) return;
+        save();
+        long at = resume ? progress.getLong("pos_" + list.get(i).id, 0) : 0;
+        player.seekTo(i, at);
+        player.play();
+    }
+
+    void shuffle(boolean on) {
+        if (on == shuffle) return;
+        shuffle = on;
+        if (current() == null) return;
+        if (on) {
+            int now = player.getCurrentMediaItemIndex();
+            List<Video> target = new ArrayList<>(list.subList(0, now + 1));
+            List<Video> rest = new ArrayList<>(list.subList(now + 1, list.size()));
+            Collections.shuffle(rest);
+            target.addAll(rest);
+            reorder(target);
+        } else {
+            reorder(new ArrayList<>(original));
+        }
+        queueVersion++;
+    }
+
+    String queue() {
+        JSONArray out = new JSONArray();
+        try {
+            for (Video v : list) out.put(new JSONObject().put("id", v.id).put("title", v.title));
+        } catch (Exception ignored) {
+            return "[]";
+        }
+        return out.toString();
     }
 
     Video current() {
@@ -173,6 +286,11 @@ final class Engine {
         player.stop();
         player.clearMediaItems();
         list.clear();
+        original.clear();
+        subtitles.clear();
+        delays.clear();
+        File[] old = new File(context.getCacheDir(), "subs").listFiles();
+        if (old != null) for (File file : old) file.delete();
         sleepAt = 0;
     }
 
@@ -215,22 +333,110 @@ final class Engine {
         }
     }
 
-    void addSubtitle(Uri uri, String name) {
-        Video v = current();
-        if (v == null) return;
+    /* ---------- subtitle files ---------- */
+
+    private static String mime(String name) {
         String lower = name.toLowerCase(Locale.ROOT);
-        String type = lower.endsWith(".vtt") ? MimeTypes.TEXT_VTT
+        return lower.endsWith(".vtt") ? MimeTypes.TEXT_VTT
                 : lower.endsWith(".ass") || lower.endsWith(".ssa") ? MimeTypes.TEXT_SSA
                 : MimeTypes.APPLICATION_SUBRIP;
-        MediaItem.SubtitleConfiguration subtitle = new MediaItem.SubtitleConfiguration.Builder(uri)
-                .setMimeType(type).setLabel(name).setSelectionFlags(C.SELECTION_FLAG_DEFAULT).build();
+    }
+
+    boolean addSubtitle(Uri uri, String name) {
+        Video v = current();
+        if (v == null || v.secret) return false;
+        try (InputStream in = context.getContentResolver().openInputStream(uri)) {
+            ByteArrayOutputStream all = new ByteArrayOutputStream();
+            byte[] buffer = new byte[16384];
+            for (int n; (n = in.read(buffer)) > 0; ) {
+                all.write(buffer, 0, n);
+                if (all.size() > 4 * 1024 * 1024) return false;
+            }
+            List<Sub> loaded = subtitles.get(v.id);
+            if (loaded == null) subtitles.put(v.id, loaded = new ArrayList<>());
+            loaded.add(new Sub(name, decode(all.toByteArray())));
+        } catch (Exception e) {
+            return false;
+        }
+        reload();
+        return true;
+    }
+
+    private static String decode(byte[] bytes) {
+        String text;
+        try {
+            text = StandardCharsets.UTF_8.newDecoder().decode(ByteBuffer.wrap(bytes)).toString();
+        } catch (CharacterCodingException e) {
+            text = new String(bytes, Charset.forName("windows-1252"));
+        }
+        return text.startsWith("\uFEFF") ? text.substring(1) : text;
+    }
+
+    private static final Pattern TIME = Pattern.compile("(?:(\\d+):)?(\\d{1,2}):(\\d{2})([,.])(\\d{1,3})");
+
+    /** Moves every cue time by the given number of milliseconds. */
+    static String shift(String text, String name, int ms) {
+        if (ms == 0) return text;
+        String type = mime(name);
+        boolean ass = type.equals(MimeTypes.TEXT_SSA);
+        StringBuilder out = new StringBuilder(text.length() + 64);
+        for (String line : text.split("\n", -1)) {
+            if (ass ? line.startsWith("Dialogue:") : line.contains("-->")) {
+                Matcher m = TIME.matcher(line);
+                StringBuffer changed = new StringBuffer();
+                for (int n = 0; (!ass || n < 2) && m.find(); n++) {
+                    String fraction = (m.group(5) + "00").substring(0, 3);
+                    long at = (m.group(1) == null ? 0 : Long.parseLong(m.group(1)) * 3600000L)
+                            + Long.parseLong(m.group(2)) * 60000L + Long.parseLong(m.group(3)) * 1000L
+                            + Long.parseLong(fraction);
+                    at = Math.max(0, at + ms);
+                    long h = at / 3600000, min = at / 60000 % 60, sec = at / 1000 % 60, rest = at % 1000;
+                    String time = ass
+                            ? String.format(Locale.ROOT, "%d:%02d:%02d.%02d", h, min, sec, rest / 10)
+                            : String.format(Locale.ROOT, "%02d:%02d:%02d%s%03d", h, min, sec, m.group(4), rest);
+                    m.appendReplacement(changed, time);
+                }
+                m.appendTail(changed);
+                line = changed.toString();
+            }
+            out.append(line).append('\n');
+        }
+        return out.toString();
+    }
+
+    private Uri write(Sub sub, int delay) {
+        try {
+            File folder = new File(context.getCacheDir(), "subs");
+            folder.mkdirs();
+            File file = new File(folder, "s" + (++files));
+            try (FileOutputStream out = new FileOutputStream(file)) {
+                out.write(shift(sub.text, sub.name, delay).getBytes(StandardCharsets.UTF_8));
+            }
+            return Uri.fromFile(file);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    void subtitleDelay(int ms) {
+        Video v = current();
+        if (v == null || !subtitles.containsKey(v.id)) return;
+        delays.put(v.id, Math.max(-60000, Math.min(60000, ms)));
+        reload();
+    }
+
+    /** Rebuilds the playlist so changed subtitle files are read again, keeping the place. */
+    private void reload() {
+        save();
         int index = player.getCurrentMediaItemIndex();
         long at = player.getCurrentPosition();
         List<MediaItem> items = new ArrayList<>();
-        for (int i = 0; i < list.size(); i++) items.add(item(list.get(i), i == index ? subtitle : null));
+        for (Video v : list) items.add(item(v));
         player.setTrackSelectionParameters(player.getTrackSelectionParameters().buildUpon()
                 .clearOverridesOfType(C.TRACK_TYPE_TEXT).setTrackTypeDisabled(C.TRACK_TYPE_TEXT, false).build());
+        reloading = true;
         player.setMediaItems(items, index, at);
+        reloading = false;
         player.prepare();
     }
 
@@ -283,6 +489,9 @@ final class Engine {
                     .put("a", a < 0 ? -1 : a / 1000.0).put("b", b < 0 ? -1 : b / 1000.0)
                     .put("audio", tracks(C.TRACK_TYPE_AUDIO)).put("subs", tracks(C.TRACK_TYPE_TEXT))
                     .put("sleep", sleepAt > 0 ? (sleepAt - SystemClock.elapsedRealtime()) / 1000 : 0)
+                    .put("index", player.getCurrentMediaItemIndex()).put("qv", queueVersion)
+                    .put("shuffle", shuffle).put("ext", subtitles.containsKey(v.id))
+                    .put("delay", delays.containsKey(v.id) ? delays.get(v.id) / 1000.0 : 0)
                     .put("error", error).toString();
         } catch (Exception e) {
             return "{\"open\":false}";

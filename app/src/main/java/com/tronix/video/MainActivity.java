@@ -15,6 +15,9 @@ import android.database.ContentObserver;
 import android.database.Cursor;
 import android.graphics.Bitmap;
 import android.graphics.Color;
+import android.graphics.ColorMatrix;
+import android.graphics.ColorMatrixColorFilter;
+import android.graphics.Paint;
 import android.media.AudioManager;
 import android.media.ThumbnailUtils;
 import android.net.Uri;
@@ -25,10 +28,12 @@ import android.os.Handler;
 import android.os.Looper;
 import android.provider.MediaStore;
 import android.provider.OpenableColumns;
+import android.provider.Settings;
 import android.util.LruCache;
 import android.util.Rational;
 import android.util.Size;
 import android.view.Gravity;
+import android.view.TextureView;
 import android.view.View;
 import android.view.WindowManager;
 import android.webkit.JavascriptInterface;
@@ -42,6 +47,7 @@ import android.widget.FrameLayout;
 import androidx.media3.common.C;
 import androidx.media3.common.VideoSize;
 import androidx.media3.ui.AspectRatioFrameLayout;
+import androidx.media3.ui.CaptionStyleCompat;
 import androidx.media3.ui.PlayerView;
 
 import org.json.JSONArray;
@@ -75,7 +81,9 @@ public class MainActivity extends Activity {
     private AudioManager audio;
     private Runnable onConfirmed, onRefused;
     private boolean choosingFile, playerOpen, background, autoPip = true;
-    private int aspect;
+    private int aspect, rotateMode;
+    private float ratio;
+    private Paint filterPaint;
     private float zoom = 1, brightness = 0.5f, mirror = 1, volumeLevel = -1;
 
     private final Runnable push = new Runnable() {
@@ -146,6 +154,7 @@ public class MainActivity extends Activity {
             @Override
             public void onVideoSizeChanged(VideoSize size) {
                 layoutVideo();
+                orient();
             }
         });
         root.addOnLayoutChangeListener((v, l, t, r, b, ol, ot, or, ob) -> {
@@ -187,7 +196,11 @@ public class MainActivity extends Activity {
         startService(new Intent(this, PlaybackService.class));
         engine.play(videos, start);
         zoom = 1;
+        rotateMode = 0;
+        brightness = Math.max(0.05f, Math.min(1,
+                Settings.System.getInt(getContentResolver(), Settings.System.SCREEN_BRIGHTNESS, 128) / 255f));
         showPlayer(true);
+        orient();
     }
 
     private void showPlayer(boolean open) {
@@ -209,26 +222,80 @@ public class MainActivity extends Activity {
         }
     }
 
-    /** Applies fit, fill, stretch or a fixed ratio, plus zoom and mirroring. */
+    /** 0 fit, 1 fill, 2 stretch, 3 original size, 4 a chosen ratio; plus zoom and mirroring. */
     private void layoutVideo() {
         int w = root.getWidth(), h = root.getHeight();
         if (w == 0 || h == 0) return;
-        float ratio = aspect == 3 ? 16f / 9 : aspect == 4 ? 4f / 3 : 0;
         FrameLayout.LayoutParams p = new FrameLayout.LayoutParams(
                 FrameLayout.LayoutParams.MATCH_PARENT, FrameLayout.LayoutParams.MATCH_PARENT, Gravity.CENTER);
-        if (ratio > 0) {
+        VideoSize size = engine.player.getVideoSize();
+        float wide = size.width * size.pixelWidthHeightRatio;
+        if (aspect == 4 && ratio > 0) {
             p.width = Math.min(w, Math.round(h * ratio));
             p.height = Math.min(h, Math.round(w / ratio));
+        } else if (aspect == 3 && wide > 0 && size.height > 0) {
+            float scale = Math.min(1, Math.min(w / wide, h / (float) size.height));
+            p.width = Math.round(wide * scale);
+            p.height = Math.round(size.height * scale);
         }
         video.setLayoutParams(p);
-        video.setResizeMode(aspect == 0 ? AspectRatioFrameLayout.RESIZE_MODE_FIT
-                : aspect == 1 ? AspectRatioFrameLayout.RESIZE_MODE_ZOOM
-                : AspectRatioFrameLayout.RESIZE_MODE_FILL);
+        video.setResizeMode(aspect == 1 ? AspectRatioFrameLayout.RESIZE_MODE_ZOOM
+                : aspect == 2 || aspect == 4 ? AspectRatioFrameLayout.RESIZE_MODE_FILL
+                : AspectRatioFrameLayout.RESIZE_MODE_FIT);
         View surface = video.getVideoSurfaceView();
         if (surface != null) {
             surface.setScaleX(zoom * mirror);
             surface.setScaleY(zoom);
+            surface.setLayerPaint(filterPaint);
         }
+    }
+
+    /** In Auto mode the screen turns to suit the shape of the video. */
+    private void orient() {
+        if (!playerOpen || isInPictureInPictureMode()) return;
+        VideoSize size = engine.player.getVideoSize();
+        int want = rotateMode == 1 ? ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                : rotateMode == 2 ? ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
+                : ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED;
+        if (rotateMode == 0 && size.width > 0 && size.height > 0) {
+            want = size.width * size.pixelWidthHeightRatio > size.height
+                    ? ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
+                    : ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT;
+        }
+        if (getRequestedOrientation() != want) setRequestedOrientation(want);
+    }
+
+    private void screenshot() {
+        View surface = video.getVideoSurfaceView();
+        VideoSize size = engine.player.getVideoSize();
+        if (engine.secret()) {
+            toast("Not available for private videos");
+            return;
+        }
+        Bitmap frame = surface instanceof TextureView && size.width > 0
+                ? ((TextureView) surface).getBitmap(Math.round(size.width * size.pixelWidthHeightRatio), size.height)
+                : null;
+        if (frame == null) {
+            toast("Could not capture this frame");
+            return;
+        }
+        new Thread(() -> {
+            Uri target = null;
+            try {
+                ContentValues values = new ContentValues();
+                values.put(MediaStore.Images.Media.DISPLAY_NAME, "Tronix_" + System.currentTimeMillis() + ".png");
+                values.put(MediaStore.Images.Media.MIME_TYPE, "image/png");
+                values.put(MediaStore.Images.Media.RELATIVE_PATH, Environment.DIRECTORY_PICTURES + "/Tronix");
+                target = getContentResolver().insert(MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values);
+                try (OutputStream out = getContentResolver().openOutputStream(target)) {
+                    frame.compress(Bitmap.CompressFormat.PNG, 100, out);
+                }
+                toast("Screenshot saved to Pictures/Tronix");
+            } catch (Exception e) {
+                if (target != null) getContentResolver().delete(target, null, null);
+                toast("Could not save the screenshot");
+            }
+        }).start();
     }
 
     @Override
@@ -318,8 +385,8 @@ public class MainActivity extends Activity {
             if (result == RESULT_OK && data != null && data.getData() != null) {
                 Uri uri = data.getData();
                 String name = displayName(uri);
-                if (name.toLowerCase().matches(".*\\.(srt|vtt|ass|ssa)")) engine.addSubtitle(uri, name);
-                else toast("Choose an .srt, .vtt or .ass subtitle file");
+                if (!name.toLowerCase().matches(".*\\.(srt|vtt|ass|ssa)")) toast("Choose an .srt, .vtt or .ass subtitle file");
+                else if (!engine.addSubtitle(uri, name)) toast("Could not read that subtitle file");
             }
         }
     }
@@ -602,7 +669,6 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface public void look(boolean dark, float fontScale) {
             main(() -> {
-                if (video.getSubtitleView() != null) video.getSubtitleView().setFractionalTextSize(0.0533f * fontScale);
                 int color = dark ? Color.rgb(18, 20, 23) : Color.WHITE;
                 getWindow().setStatusBarColor(color);
                 getWindow().setNavigationBarColor(color);
@@ -613,18 +679,66 @@ public class MainActivity extends Activity {
             });
         }
 
-        /** 0 follows the phone, 1 landscape, 2 portrait. */
+        /** 0 follows the shape of the video, 1 landscape, 2 portrait. */
         @JavascriptInterface public void rotate(int mode) {
-            main(() -> setRequestedOrientation(mode == 1 ? ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE
-                    : mode == 2 ? ActivityInfo.SCREEN_ORIENTATION_SENSOR_PORTRAIT
-                    : ActivityInfo.SCREEN_ORIENTATION_UNSPECIFIED));
+            main(() -> {
+                rotateMode = mode;
+                orient();
+            });
         }
-        @JavascriptInterface public void picture(int mode, float scale, boolean mirrored) {
+        @JavascriptInterface public void picture(int mode, float chosen, float scale, boolean mirrored) {
             main(() -> {
                 aspect = mode;
+                ratio = chosen;
                 zoom = scale;
                 mirror = mirrored ? -1 : 1;
                 layoutVideo();
+            });
+        }
+        /** Brightness is -0.5..0.5, contrast and saturation are multipliers, warmth is -0.5..0.5. */
+        @JavascriptInterface public void filter(float light, float contrast, float saturation, float warmth) {
+            main(() -> {
+                if (light == 0 && contrast == 1 && saturation == 1 && warmth == 0) {
+                    filterPaint = null;
+                } else {
+                    ColorMatrix m = new ColorMatrix();
+                    m.setSaturation(saturation);
+                    float shift = (1 - contrast) * 128 + light * 160;
+                    m.postConcat(new ColorMatrix(new float[]{
+                            contrast * (1 + warmth), 0, 0, 0, shift,
+                            0, contrast, 0, 0, shift,
+                            0, 0, contrast * (1 - warmth), 0, shift,
+                            0, 0, 0, 1, 0}));
+                    filterPaint = new Paint();
+                    filterPaint.setColorFilter(new ColorMatrixColorFilter(m));
+                }
+                layoutVideo();
+            });
+        }
+        @JavascriptInterface public void screenshot() { main(MainActivity.this::screenshot); }
+        @JavascriptInterface public void shuffle(boolean on) { main(() -> engine.shuffle(on)); }
+        @JavascriptInterface public void queueAsk() { main(() -> js("window.onQueue&&onQueue(" + engine.queue() + ")")); }
+        @JavascriptInterface public void queueMove(int from, int to) { main(() -> engine.move(from, to)); }
+        @JavascriptInterface public void queueRemove(int i) { main(() -> engine.remove(i)); }
+        @JavascriptInterface public void queueJump(int i) { main(() -> engine.jump(i)); }
+        @JavascriptInterface public void subDelay(double seconds) {
+            main(() -> engine.subtitleDelay((int) Math.round(seconds * 1000)));
+        }
+        /** Size as a fraction of the screen height; position as the gap left underneath. */
+        @JavascriptInterface public void subStyle(float size, String color, float bottom) {
+            main(() -> {
+                if (video.getSubtitleView() == null) return;
+                int text = Color.WHITE;
+                try {
+                    text = Color.parseColor(color);
+                } catch (IllegalArgumentException ignored) {
+                    text = Color.WHITE;
+                }
+                video.getSubtitleView().setApplyEmbeddedStyles(false);
+                video.getSubtitleView().setStyle(new CaptionStyleCompat(text, Color.TRANSPARENT, Color.TRANSPARENT,
+                        CaptionStyleCompat.EDGE_TYPE_OUTLINE, Color.BLACK, null));
+                video.getSubtitleView().setFractionalTextSize(size);
+                video.getSubtitleView().setBottomPaddingFraction(bottom);
             });
         }
         @JavascriptInterface public void pictureInPicture() {
