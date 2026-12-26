@@ -1,0 +1,31 @@
+name: Build APK
+on:
+  push:
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.9'
+      - name: Fetch the Outfit font (SIL Open Font License)
+        run: |
+          mkdir -p app/src/main/assets
+          curl -fsSLg --retry 6 --retry-all-errors -o app/src/main/assets/outfit.ttf \
+            'https://raw.githubusercontent.com/google/fonts/main/ofl/outfit/Outfit%5Bwght%5D.ttf'
+      - name: Build the interface
+        run: python3 web/build.py
+      - name: Build the app
+        run: gradle assembleDebug --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: butr-apk
+          path: app/build/outputs/apk/debug/*.apk

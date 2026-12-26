@@ -1,0 +1,25 @@
+@keyframes drift{to{transform:translate(-9vmax,11vmax) scale(1.15)}}
+@keyframes shimmer{from{transform:translateX(-100%)}to{transform:translateX(100%)}}
+@keyframes bars{to{height:100%}}
+@keyframes fade{from{opacity:0}}
+@keyframes rise{from{opacity:0;translate:0 12px}}
+@keyframes up{from{transform:translateY(100%)}}
+@keyframes spin{to{transform:rotate(360deg)}}
+@keyframes pop{from{transform:scale(.5);opacity:0}}
+@keyframes push{from{opacity:0;transform:translateX(28px)}}
+@keyframes popback{from{opacity:0;transform:translateX(-28px)}}
+@keyframes lift{from{opacity:0;transform:translateY(16px)}}
+.page.push{animation:push .34s var(--ease)}
+.page.back{animation:popback .3s var(--ease)}
+.page.tab{animation:lift .36s var(--ease)}
+.page.tab>*,.page.push>*{animation:lift .46s var(--ease) backwards}
+.page>:nth-child(2){animation-delay:.04s!important}.page>:nth-child(3){animation-delay:.08s!important}.page>:nth-child(4){animation-delay:.12s!important}.page>:nth-child(n+5){animation-delay:.15s!important}
+#now.enter{animation:up .42s var(--ease)}
+#now.leave{transform:translateY(100%);transition:transform .28s var(--ease)}
+.scrim.enter{animation:fade .22s}
+.scrim.enter .sheet{animation:up .34s var(--ease)}
+.from-right{animation:push .36s var(--ease)}
+.from-left{animation:popback .36s var(--ease)}
+/* calm mode, chosen in Settings or by the phone */
+:root[data-motion=off] *,:root[data-motion=off] *::after{animation:none!important;transition:none!important}
+@media (prefers-reduced-motion:reduce){*,*::after{animation:none!important;transition:none!important}}

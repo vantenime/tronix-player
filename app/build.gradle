@@ -1,0 +1,21 @@
+plugins { id 'com.android.application' }
+android {
+    namespace 'com.butr.music'
+    compileSdk 35
+    defaultConfig {
+        applicationId 'com.butr.music'
+        minSdk 29
+        targetSdk 34
+        versionCode 1
+        versionName '1.0-test'
+    }
+    signingConfigs {
+        // Public TEST key so new test builds install over old ones. Never use it for a store release.
+        debug {
+            storeFile file('butr-test.keystore')
+            storePassword 'android'
+            keyAlias 'butrtest'
+            keyPassword 'android'
+        }
+    }
+}

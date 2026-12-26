@@ -1,0 +1,20 @@
+/* BUTR design tokens. Black and white first; the accent is only for signals. */
+@font-face{font-family:Outfit;src:url(outfit.ttf);font-weight:100 900}
+:root{
+ --bg:#0a0a0b;--bg2:#151517;--ink:#f5f5f4;--dim:#9b9ba1;--faint:#66666c;
+ --glass:rgba(255,255,255,.065);--glass2:rgba(255,255,255,.11);--edge:rgba(255,255,255,.11);--shine:rgba(255,255,255,.14);
+ --solid:#f5f5f4;--onsolid:#0c0c0d;--sheet:rgba(24,24,27,.82);--shadow:0 18px 40px rgba(0,0,0,.45);
+ --blob1:rgba(255,255,255,.13);--blob2:rgba(255,255,255,.07);
+ --accent:var(--ink);--onaccent:var(--bg);
+ --r-s:14px;--r-m:22px;--r-l:30px;--pill:999px;
+ --font:Outfit,"Urbanist","Segoe UI",Roboto,system-ui,sans-serif;
+ --ease:cubic-bezier(.22,.8,.24,1);
+ color-scheme:dark;
+}
+:root[data-theme=light]{
+ --bg:#f2f1ef;--bg2:#e7e6e3;--ink:#111113;--dim:#66666c;--faint:#9a9aa0;
+ --glass:rgba(255,255,255,.55);--glass2:rgba(255,255,255,.85);--edge:rgba(255,255,255,.9);--shine:rgba(255,255,255,1);
+ --solid:#111113;--onsolid:#fafaf9;--sheet:rgba(248,247,245,.86);--shadow:0 16px 36px rgba(30,30,35,.13);
+ --blob1:rgba(20,20,24,.11);--blob2:rgba(20,20,24,.06);
+ color-scheme:light;
+}
