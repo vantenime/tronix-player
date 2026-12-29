@@ -1,0 +1,24 @@
+*{box-sizing:border-box;margin:0;padding:0;-webkit-tap-highlight-color:transparent}
+html,body{height:100%;overflow:hidden;background:var(--bg);color:var(--ink);font:15px/1.35 var(--font);overscroll-behavior:none}
+body{user-select:none;-webkit-user-select:none}
+button{font:inherit;color:inherit;background:none;border:0;cursor:pointer;text-align:inherit}
+input{font:inherit;color:inherit;user-select:text;-webkit-user-select:text}
+svg{width:22px;height:22px;fill:none;stroke:currentColor;stroke-width:1.7;stroke-linecap:round;stroke-linejoin:round;flex:none}
+svg .f{fill:currentColor;stroke:none}
+img{display:block}
+h1{font-size:38px;line-height:1.02;font-weight:500;letter-spacing:-.02em}
+h2{font-size:21px;font-weight:500;letter-spacing:-.01em}
+.dim{color:var(--dim)}
+.small{font-size:13px}
+.cut{overflow:hidden;white-space:nowrap;text-overflow:ellipsis;display:block}
+.grow{flex:1;min-width:0}
+[hidden]{display:none!important}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+/* frosted pane */
+.glass{background:linear-gradient(155deg,var(--glass2),var(--glass) 45%);border:1px solid var(--edge);box-shadow:var(--shadow),inset 0 1px 0 var(--shine);-webkit-backdrop-filter:blur(26px) saturate(1.3);backdrop-filter:blur(26px) saturate(1.3)}
+/* soft shapes drifting behind the glass */
+#sky{position:fixed;inset:0;overflow:hidden;pointer-events:none}
+#sky i{position:absolute;border-radius:50%;filter:blur(46px)}
+#sky i:nth-child(1){width:78vmax;height:78vmax;background:radial-gradient(circle at 35% 35%,var(--blob1),transparent 62%);top:-34vmax;right:-30vmax;animation:drift 26s ease-in-out infinite alternate}
+#sky i:nth-child(2){width:60vmax;height:60vmax;background:radial-gradient(circle,var(--blob2),transparent 65%);bottom:-18vmax;left:-24vmax;animation:drift 34s ease-in-out infinite alternate-reverse}
+#sky i:nth-child(3){width:26vmax;height:26vmax;background:radial-gradient(circle,color-mix(in srgb,var(--accent) 16%,transparent),transparent 68%);top:42%;right:-10vmax;animation:drift 22s ease-in-out infinite alternate}

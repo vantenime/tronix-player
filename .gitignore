@@ -1,0 +1,6 @@
+app/build/
+build/
+.gradle/
+local.properties
+app/src/main/assets/index.html
+app/src/main/assets/outfit.ttf
